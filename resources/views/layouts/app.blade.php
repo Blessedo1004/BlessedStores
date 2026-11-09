@@ -146,14 +146,21 @@
                       </a>
                     @endcan
                     
-                    @if(Gate::allows('customer') || Gate::allows('store'))
-                          <a class="nav-link" href="#" wire:navigate>
+                    @if(Gate::allows('store'))
+                          <a class="nav-link {{ request()->routeIs('store-orders.*') ? 'active' : '' }}" href="{{ route('store-orders.index') }}" wire:navigate>
                               <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
                                   <path stroke-linecap="round" stroke-linejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
                               </svg>
-                              <span>Orders</span>
+                              <span>Store Orders</span>
                           </a>
                     @endif
+
+                    @can('admin-super-admin-or-customer')
+                        <a class="nav-link {{ request()->routeIs('orders.*') ? 'active' : '' }}" href="{{ route('orders.index') }}" wire:navigate>
+                            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5h6m-6 4h6m-6 4h6m-6 4h6M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z" /></svg>
+                            <span>Orders</span>
+                        </a>
+                    @endcan
 
                     {{-- <a class="nav-link" href="#">
                         <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
@@ -250,12 +257,12 @@
                 <!-- User Profile & Notifications dropdown -->
                 <div class="d-flex align-items-center gap-3">
                     <!-- Notifications -->
-                    <button class="btn btn-light rounded-circle p-2 position-relative" style="width: 40px; height: 40px;">
+                    <a href="{{ route('notifications.index') }}" wire:navigate aria-label="Notifications, {{ Auth::user()->unreadNotifications()->count() }} unread" class="btn btn-light rounded-circle p-2 position-relative" style="width: 40px; height: 40px;">
                         <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" class="text-secondary">
                             <path stroke-linecap="round" stroke-linejoin="round" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
                         </svg>
-                        <span class="position-absolute top-0 start-100 translate-middle p-1 bg-danger border border-white rounded-circle"></span>
-                    </button>
+                        @if(Auth::user()->unreadNotifications()->exists())<span class="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger">{{ Auth::user()->unreadNotifications()->count() }}</span>@endif
+                    </a>
 
                     <!-- Divider -->
                     <div class="vr bg-secondary opacity-25" style="height: 24px;"></div>

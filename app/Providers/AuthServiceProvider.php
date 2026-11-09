@@ -38,6 +38,10 @@ class AuthServiceProvider extends ServiceProvider
         Gate::define('admin-super-admin-or-store', function (User $user) {
             return in_array($user->role, ['admin', 'super-admin','store']);
         });
+
+         Gate::define('admin-super-admin-or-customer', function (User $user) {
+            return in_array($user->role, ['admin', 'super-admin','customer']);
+        });
     }
 }
 

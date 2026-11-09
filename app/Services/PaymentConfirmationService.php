@@ -8,6 +8,9 @@ use App\Models\Product;
 use App\Models\ProductVariant;
 use App\Models\StockReservation;
 use App\Mail\OrderPaymentConfirmationEmail;
+use App\Mail\OrderAdminNotificationEmail;
+use App\Notifications\OrderEventNotification;
+use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
@@ -32,6 +35,8 @@ class PaymentConfirmationService
         if ($payment->status === Payment::STATUS_SUCCESS) {
             Log::info('Paystack payment was already processed.', ['payment_id' => $payment->id]);
             $this->sendConfirmationEmail((int) $payment->id);
+            $this->notifyPaidOrder((int) $payment->id);
+            $this->sendAdminOrderNotification((int) $payment->id);
             return 'duplicate';
         }
 
@@ -139,6 +144,8 @@ class PaymentConfirmationService
 
         if (! empty($result['send_confirmation_email']) || $result['result'] === 'duplicate') {
             $this->sendConfirmationEmail((int) $result['payment_id']);
+            $this->notifyPaidOrder((int) $result['payment_id']);
+            $this->sendAdminOrderNotification((int) $result['payment_id']);
         }
 
         if ($result['result'] === 'mismatch') {
@@ -160,6 +167,8 @@ class PaymentConfirmationService
         if ($payment->status === Payment::STATUS_SUCCESS) {
             Log::info('Paystack webhook payment was already processed.', ['payment_id' => $payment->id]);
             $this->sendConfirmationEmail((int) $payment->id);
+            $this->notifyPaidOrder((int) $payment->id);
+            $this->sendAdminOrderNotification((int) $payment->id);
             return 'duplicate';
         }
 
@@ -233,6 +242,8 @@ class PaymentConfirmationService
 
         if (! empty($result['send_confirmation_email']) || $result['result'] === 'duplicate') {
             $this->sendConfirmationEmail((int) $result['payment_id']);
+            $this->notifyPaidOrder((int) $result['payment_id']);
+            $this->sendAdminOrderNotification((int) $result['payment_id']);
         }
 
         return $result['result'];
@@ -244,7 +255,7 @@ class PaymentConfirmationService
             $shouldSend = DB::transaction(function () use ($paymentId): bool {
                 $payment = Payment::query()->whereKey($paymentId)->lockForUpdate()->firstOrFail();
                 $metadata = is_array($payment->provider_metadata) ? $payment->provider_metadata : [];
-                if (data_get($metadata, 'confirmation_email.sent_at') || data_get($metadata, 'confirmation_email.claimed_at')) {
+                if (data_get($metadata, 'confirmation_email.queued_at') || data_get($metadata, 'confirmation_email.claimed_at')) {
                     return false;
                 }
 
@@ -260,10 +271,11 @@ class PaymentConfirmationService
             }
 
             $payment = Payment::query()->with(['order.storeOrders.orderItems'])->findOrFail($paymentId);
-            Mail::to($payment->order->customer_email)->send(new OrderPaymentConfirmationEmail($payment->order, $payment));
+            $mailable = (new OrderPaymentConfirmationEmail($payment->order, $payment))->afterCommit();
+            Mail::to($payment->order->customer_email)->queue($mailable);
 
             $metadata = is_array($payment->provider_metadata) ? $payment->provider_metadata : [];
-            $metadata['confirmation_email']['sent_at'] = now()->toIso8601String();
+            $metadata['confirmation_email']['queued_at'] = now()->toIso8601String();
             unset($metadata['confirmation_email']['claimed_at']);
             $payment->provider_metadata = $metadata;
             $payment->save();
@@ -280,6 +292,132 @@ class PaymentConfirmationService
                 Log::error('Could not release confirmation email claim.', ['payment_id' => $paymentId]);
             }
             Log::error('Order confirmation email could not be sent.', ['payment_id' => $paymentId, 'exception' => $exception::class]);
+        }
+    }
+
+    private function notifyPaidOrder(int $paymentId): void
+    {
+        try {
+            $shouldNotify = DB::transaction(function () use ($paymentId): bool {
+                $payment = Payment::query()->whereKey($paymentId)->lockForUpdate()->firstOrFail();
+                $metadata = is_array($payment->provider_metadata) ? $payment->provider_metadata : [];
+                if (data_get($metadata, 'payment_notifications.sent_at') || data_get($metadata, 'payment_notifications.claimed_at')) {
+                    return false;
+                }
+
+                $metadata['payment_notifications']['claimed_at'] = now()->toIso8601String();
+                $payment->provider_metadata = $metadata;
+                $payment->save();
+                return true;
+            }, 3);
+
+            if (! $shouldNotify) return;
+
+            $payment = Payment::query()->with('order.user')->findOrFail($paymentId);
+            $order = $payment->order;
+            $notification = new OrderEventNotification(
+                'paid',
+                $order->order_id,
+                "Payment received for order {$order->order_id}. It is awaiting fulfillment.",
+                (int) $order->getKey(),
+            );
+
+            if ($order->user) {
+                $this->notifyUserOnce($order->user, $notification, 'paid', (int) $order->getKey());
+            }
+
+            $admins = User::query()->whereIn('role', ['admin', 'super-admin'])->get();
+            foreach ($admins as $admin) {
+                $this->notifyUserOnce($admin, $notification, 'paid', (int) $order->getKey());
+            }
+
+            $payment->refresh();
+            $metadata = is_array($payment->provider_metadata) ? $payment->provider_metadata : [];
+            $metadata['payment_notifications']['sent_at'] = now()->toIso8601String();
+            unset($metadata['payment_notifications']['claimed_at']);
+            $payment->provider_metadata = $metadata;
+            $payment->save();
+        } catch (Throwable $exception) {
+            $payment = Payment::query()->find($paymentId);
+            if ($payment) {
+                $metadata = is_array($payment->provider_metadata) ? $payment->provider_metadata : [];
+                unset($metadata['payment_notifications']['claimed_at']);
+                $payment->provider_metadata = $metadata;
+                $payment->save();
+            }
+            Log::error('Paid order in-app notifications could not be created.', ['payment_id' => $paymentId, 'exception' => $exception::class]);
+        }
+    }
+
+    private function notifyUserOnce(User $user, OrderEventNotification $notification, string $event, int $orderId): void
+    {
+        $exists = $user->notifications()
+            ->where('type', $notification::class)
+            ->where('data->event', $event)
+            ->where('data->order_id', $orderId)
+            ->exists();
+
+        if (! $exists) {
+            $user->notify($notification);
+        }
+    }
+
+    private function sendAdminOrderNotification(int $paymentId): void
+    {
+        try {
+            $shouldQueue = DB::transaction(function () use ($paymentId): bool {
+                $payment = Payment::query()->whereKey($paymentId)->lockForUpdate()->firstOrFail();
+                $metadata = is_array($payment->provider_metadata) ? $payment->provider_metadata : [];
+                if (data_get($metadata, 'admin_order_email.queued_at') || data_get($metadata, 'admin_order_email.claimed_at')) {
+                    return false;
+                }
+
+                $metadata['admin_order_email']['claimed_at'] = now()->toIso8601String();
+                $payment->provider_metadata = $metadata;
+                $payment->save();
+
+                return true;
+            }, 3);
+
+            if (! $shouldQueue) {
+                return;
+            }
+
+            $admins = \App\Models\User::query()->where('role', 'super-admin')->whereNotNull('email')->get();
+            if ($admins->isEmpty()) {
+                Log::warning('Paid order notification could not be queued because no super admin account exists.', ['payment_id' => $paymentId]);
+                $this->releaseAdminOrderEmailClaim($paymentId);
+                return;
+            }
+
+            $payment = Payment::query()->with(['order.storeOrders.orderItems'])->findOrFail($paymentId);
+            $mailable = (new OrderAdminNotificationEmail($payment->order, $payment))->afterCommit();
+            Mail::to($admins)->queue($mailable);
+
+            $payment->refresh();
+            $metadata = is_array($payment->provider_metadata) ? $payment->provider_metadata : [];
+            $metadata['admin_order_email']['queued_at'] = now()->toIso8601String();
+            unset($metadata['admin_order_email']['claimed_at']);
+            $payment->provider_metadata = $metadata;
+            $payment->save();
+        } catch (Throwable $exception) {
+            $this->releaseAdminOrderEmailClaim($paymentId);
+            Log::error('Super admin order notification could not be queued.', ['payment_id' => $paymentId, 'exception' => $exception::class]);
+        }
+    }
+
+    private function releaseAdminOrderEmailClaim(int $paymentId): void
+    {
+        try {
+            $payment = Payment::query()->find($paymentId);
+            if (! $payment) return;
+
+            $metadata = is_array($payment->provider_metadata) ? $payment->provider_metadata : [];
+            unset($metadata['admin_order_email']['claimed_at']);
+            $payment->provider_metadata = $metadata;
+            $payment->save();
+        } catch (Throwable $exception) {
+            Log::error('Could not release super admin order email claim.', ['payment_id' => $paymentId]);
         }
     }
 

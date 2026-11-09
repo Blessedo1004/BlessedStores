@@ -1,4 +1,4 @@
-<?php
+﻿<?php
 
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\PaymentController;
@@ -20,6 +20,7 @@ Route::livewire('/store-details/{slug}', '.⚡store-details')->name('store-detai
 Route::livewire('/new-arrivals', '.⚡all-new-arrivals')->name('all-new-arrivals');
 Route::livewire('/category-products/{slug}', '.⚡category-products')->name('category-products');
 Route::livewire('/checkout', '.⚡checkout')->name('checkout');
+Route::livewire('/track-order', '⚡track-order')->name('track-order');
 
 Route::middleware('cache.headers:no_store,private')->controller(AuthController::class)->group(function(){
     Route::get('/login','showSignIn')->name('login');
@@ -37,17 +38,21 @@ Route::group(['middleware' => ['auth', 'cache.headers:no_store,private', 'auth.s
    Route::livewire('/admins/edit/{user}', 'admins.⚡edit')->name('admins.edit')->middleware(['can:super-admin']);
    Route::livewire('/profile', '⚡profile')->name('profile');
    Route::livewire('/change-password', '⚡change-password')->name('change-password');
+   Route::livewire('/notifications', '⚡notifcations')->name('notifications.index');
    Route::livewire('/products', 'products.⚡index')->name('products')->middleware(['can:store']);
    Route::livewire('/products/create', 'products.⚡create')->name('products.create')->middleware(['can:store']);
    Route::livewire('/products/edit/{slug}', 'products.⚡edit')->name('products.edit')->middleware(['can:store']);
+   Route::livewire('/orders', 'orders.⚡index')->name('orders.index')->middleware(['can:admin-super-admin-or-customer']);
+   Route::livewire('/orders/{order}', 'orders.⚡show')->name('orders.show')->middleware(['can:admin-super-admin-or-customer']);
+   Route::livewire('/store/orders', 'orders.⚡store-index')->name('store-orders.index')->middleware(['can:store']);
+   Route::livewire('/store/orders/{order}', 'orders.⚡store-show')->name('store-orders.show')->middleware(['can:store']);
    Route::livewire('/add-store', 'stores.⚡register-store')->name('stores.register')->middleware(['can:store']);
    Route::livewire('/categories', 'categories.⚡index')->name('categories')->middleware(['can:super-admin']);
    Route::livewire('/categories/create', 'categories.⚡create')->name('categories.create')->middleware(['can:super-admin']);
    Route::livewire('/categories/edit/{slug}', 'categories.⚡edit')->name('categories.edit')->middleware(['can:super-admin']);
 });
 
-// Route::get('/payment', [PaymentController::class, 'showForm'])->name('payment.form');
-// Route::post('/pay', [PaymentController::class, 'initialize'])->name('payment.initialize');
 Route::get('/payment/callback', [PaymentController::class, 'callback'])->name('payment.callback');
 Route::livewire('/payment/successful', '.⚡payment-successful')->name('payment.successful');
 Route::post('/payment/paystack/webhook', [PaymentController::class, 'webhook'])->name('payment.webhook');
+
