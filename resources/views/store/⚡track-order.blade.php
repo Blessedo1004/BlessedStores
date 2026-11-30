@@ -64,7 +64,7 @@ new class extends Component
                 ->with([
                     'storeOrders' => fn ($query) => $query->select(['id', 'order_id', 'store_name', 'product_subtotal'])
                         ->with(['orderItems' => fn ($items) => $items->select(['id', 'store_order_id', 'product_name', 'variant_name', 'quantity', 'unit_price', 'line_subtotal'])]),
-                    'payments' => fn ($query) => $query->select(['id', 'order_id', 'status', 'paid_at', 'created_at'])->latest('created_at'),
+                    'payments' => fn ($query) => $query->select(['id', 'order_id', 'status', 'paid_at', 'provider_metadata', 'created_at'])->latest('created_at'),
                 ])
                 ->first();
         }
@@ -101,6 +101,7 @@ new class extends Component
                 @php
                     $payment = $order->payments->first();
                     $isPaid = $order->paid_at !== null || $order->payments->contains('status', Payment::STATUS_SUCCESS);
+                    $reconciliationRequired = (bool) data_get($payment?->provider_metadata, 'reconciliation_required', false);
                     $statusSteps = [
                         ['key' => 'pending', 'label' => 'Order received'],
                         ['key' => 'processed', 'label' => 'Processed'],
@@ -127,7 +128,7 @@ new class extends Component
                                 </div>
                             @endforeach
                         </div>
-                        <p class="small text-muted mb-4">Current status: <strong class="text-dark">{{ ucfirst($order->status) }}</strong>@if($order->status === 'unpaid') — payment has not yet been confirmed.@endif</p>
+                        <p class="small text-muted mb-4">Current status: <strong class="text-dark">{{ $reconciliationRequired ? 'Payment reconciliation required' : ucfirst($order->status) }}</strong>@if($reconciliationRequired) — payment succeeded, but stock availability needs administrative review. We will contact you shortly.@elseif($order->status === 'unpaid' && ! $isPaid) — payment has not yet been confirmed.@endif</p>
 
                         <h3 class="h6 fw-bold mb-3">Items in this order</h3>
                         @foreach($order->storeOrders as $storeOrder)

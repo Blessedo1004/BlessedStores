@@ -10,6 +10,8 @@ use App\Models\Category;
 use App\Models\Brand;
 use App\Models\ProductImage;
 use App\Models\ProductVariant;
+use App\Models\StockReservation;
+use App\Models\Order;
 use App\Models\Size;
 use Illuminate\Support\Facades\DB;
 
@@ -453,9 +455,68 @@ new class extends Component
         }
 
         return DB::transaction(function () {
+            $product = Product::query()
+                ->whereKey($this->product->getKey())
+                ->where('user_id', auth()->id())
+                ->lockForUpdate()
+                ->firstOrFail();
+            $this->product = $product;
+
             $store = auth()->user()->stores()->whereKey($this->store_id)->lockForUpdate()->first();
             if (! $store || $store->payment_setup_status !== 'ready') {
                 $this->addError('update', 'Complete payment setup for the selected store before updating this product.');
+                return;
+            }
+
+            $existingVariants = ProductVariant::query()
+                ->where('product_id', $product->id)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get();
+            $plannedVariantIds = $this->hasSizes
+                ? collect($this->variantRows)->pluck('id')->filter()->map(fn ($id) => (int) $id)->all()
+                : [];
+            $deletedVariantIds = $existingVariants->pluck('id')->diff($plannedVariantIds)->values();
+            $hasUnpaidDeletedVariantReservations = $deletedVariantIds->isNotEmpty()
+                && StockReservation::query()
+                    ->whereIn('product_variant_id', $deletedVariantIds)
+                    ->whereHas('order', fn ($query) => $query->where('status', Order::STATUS_UNPAID))
+                    ->exists();
+
+            if ($hasUnpaidDeletedVariantReservations) {
+                $this->addError('update', 'A product option is reserved by an unpaid order and cannot be removed yet.');
+                return;
+            }
+
+            foreach ($this->variantRows as $variantRow) {
+                $variantId = (int) ($variantRow['id'] ?? 0);
+                if ($variantId < 1 || ! $existingVariants->contains('id', $variantId)) {
+                    continue;
+                }
+
+                $reservedQuantity = StockReservation::query()
+                    ->active()
+                    ->where('product_id', $product->id)
+                    ->where('product_variant_id', $variantId)
+                    ->sum('quantity');
+
+                if ((int) $variantRow['quantity'] < (int) $reservedQuantity) {
+                    $this->addError('update', 'A product option quantity cannot be lower than the quantity reserved for pending orders.');
+                    return;
+                }
+            }
+
+            $productReservations = StockReservation::query()
+                ->active()
+                ->where('product_id', $product->id)
+                ->whereNull('product_variant_id')
+                ->sum('quantity');
+            $plannedProductQuantity = $this->hasSizes
+                ? collect($this->variantRows)->sum(fn ($variantRow) => (int) ($variantRow['quantity'] ?? 0))
+                : (int) $this->quantity;
+
+            if ($plannedProductQuantity < (int) $productReservations) {
+                $this->addError('update', 'Product quantity cannot be lower than the quantity reserved for pending orders.');
                 return;
             }
 

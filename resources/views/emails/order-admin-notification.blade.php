@@ -13,7 +13,11 @@
       <div class="email-content">
         <span class="success">Payment received</span>
         <h1>Paid order needs review</h1>
-        <p>A customer has completed payment. Please review the order and take the necessary next steps.</p>
+        @if(data_get($payment->provider_metadata, 'reconciliation_required'))
+          <p>A customer has completed payment after the stock reservation expired. Available stock could not be confirmed, so this order needs stock reconciliation before fulfillment.</p>
+        @else
+          <p>A customer has completed payment. Please review the order and take the necessary next steps.</p>
+        @endif
         <div class="order">
           <strong>Order {{ $order->order_id }}</strong>
           <table class="items" role="presentation">

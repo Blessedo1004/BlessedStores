@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Log;
 use App\Mail\OrderStatusUpdateEmail;
 use App\Notifications\OrderEventNotification;
+use App\Events\NotificationEvent;
 use Livewire\Component;
 use Livewire\Attributes\Title;
 use Livewire\WithPagination;
@@ -40,7 +41,15 @@ new class extends Component
         $query = Order::query()
             ->with(['storeOrders:id,order_id,store_id,store_name,product_subtotal'])
             ->whereNotNull('paid_at')
-            ->whereIn('status', [Order::STATUS_PENDING, Order::STATUS_PROCESSED, Order::STATUS_DELIVERED])
+            ->where(function ($statusQuery) {
+                $statusQuery->whereIn('status', [Order::STATUS_PENDING, Order::STATUS_PROCESSED, Order::STATUS_DELIVERED]);
+                $statusQuery->orWhere(function ($reconciliationQuery) {
+                    $reconciliationQuery->where('status', Order::STATUS_UNPAID)
+                        ->whereHas('payments', fn ($paymentQuery) => $paymentQuery
+                            ->where('status', Payment::STATUS_SUCCESS)
+                            ->whereJsonContains('provider_metadata->reconciliation_required', true));
+                });
+            })
             ->when(!$isAdmin, fn ($q) => $q->where('user_id', $user->id))
             ->whereHas('payments', fn ($q) => $q->where('status', Payment::STATUS_SUCCESS))
             ->when($this->status, fn ($q) => $q->where('status', $this->status))
@@ -71,7 +80,15 @@ new class extends Component
         $this->orderInfo = Order::query()->whereKey($id)
             ->when(!$isAdmin, fn ($q) => $q->where('user_id', $user->id))
             ->whereNotNull('paid_at')
-            ->whereIn('status', [Order::STATUS_PENDING, Order::STATUS_PROCESSED, Order::STATUS_DELIVERED])
+            ->where(function ($statusQuery) {
+                $statusQuery->whereIn('status', [Order::STATUS_PENDING, Order::STATUS_PROCESSED, Order::STATUS_DELIVERED])
+                    ->orWhere(function ($reconciliationQuery) {
+                        $reconciliationQuery->where('status', Order::STATUS_UNPAID)
+                            ->whereHas('payments', fn ($paymentQuery) => $paymentQuery
+                                ->where('status', Payment::STATUS_SUCCESS)
+                                ->whereJsonContains('provider_metadata->reconciliation_required', true));
+                    });
+            })
             ->whereHas('payments', fn ($q) => $q->where('status', Payment::STATUS_SUCCESS))
             ->with(['storeOrders.orderItems', 'payments' => fn ($q) => $q->where('status', Payment::STATUS_SUCCESS)->latest('paid_at')])
             ->firstOrFail();
@@ -121,6 +138,7 @@ new class extends Component
                     ->exists();
                 if (! $alreadyNotified) {
                     $updatedOrder->user->notify(new OrderEventNotification($event, $updatedOrder->order_id, $message, $orderId));
+                    event(new NotificationEvent((int) $updatedOrder->user->getKey()));
                 }
             }
 
@@ -151,7 +169,7 @@ new class extends Component
 
     <div class="custom-table-container">
         <div class="p-4 bg-white border-bottom"><div class="row g-3">
-            <div class="col-12 col-md-3"><label class="form-label fw-semibold text-dark small mb-2">Filter by status</label><select class="form-select" wire:model.live="status"><option value="">All paid orders</option><option value="pending">Pending</option><option value="processed">Processed</option><option value="delivered">Delivered</option></select></div>
+            <div class="col-12 col-md-3"><label class="form-label fw-semibold text-dark small mb-2">Filter by status</label><select class="form-select" wire:model.live="status"><option value="">All paid orders</option><option value="pending">Pending</option><option value="processed">Processed</option><option value="delivered">Delivered</option><option value="unpaid">Payment reconciliation</option></select></div>
             @if($isAdmin)<div class="col-12 col-md-3"><label class="form-label fw-semibold text-dark small mb-2">Filter by store</label><select class="form-select" wire:model.live="store"><option value="">All stores</option>@foreach($stores as $option)<option value="{{ $option->id }}">{{ $option->name }}</option>@endforeach</select></div>@endif
             <div class="col-6 col-md-3"><label class="form-label fw-semibold text-dark small mb-2">From</label><input class="form-control" type="date" wire:model.live="dateFrom"></div>
             <div class="col-6 col-md-3"><label class="form-label fw-semibold text-dark small mb-2">To</label><input class="form-control" type="date" wire:model.live="dateTo"></div>
@@ -169,7 +187,7 @@ new class extends Component
                     <td class="fw-semibold text-dark">{{ Str::limit($order->customer_name, 30) }}<div class="small text-muted fw-normal">{{ $order->customer_email }}</div></td>  
                 @endif
                 <td>{{ $order->currency }} {{ number_format((float) $order->total_payable, 2) }}</td><td>{{ $order->paid_at?->format('M d, Y g:i A') }}</td>
-                <td><span class="status-badge {{ $order->status === 'pending' ? 'bg-warning' : ($order->status === 'processed' ? 'bg-info' : 'bg-success') }}">{{ ucfirst($order->status) }}</span></td>
+                <td><span class="status-badge {{ $order->status === 'unpaid' ? 'bg-danger' : ($order->status === 'pending' ? 'bg-warning' : ($order->status === 'processed' ? 'bg-info' : 'bg-success')) }}">{{ $order->status === 'unpaid' ? 'Reconciliation' : ucfirst($order->status) }}</span></td>
                 <td><button class="btn btn-outline-info btn-sm rounded-pill" wire:click="showOrderInfo({{ $order->id }})" wire:loading.attr="disabled" @disabled($isLoadingInfo)>View Info</button></td>
             </tr>
         @empty
@@ -185,7 +203,8 @@ new class extends Component
             <div class="store-info-panel-body"><div class="store-info-card">
                 @if($orderInfo)
                     <div class="store-info-placeholder">
-                        <p><strong>Order ID:</strong> {{ $orderInfo->order_id }}</p><p><strong>Status:</strong> {{ ucfirst($orderInfo->status) }}</p><p><strong>Paid At:</strong> {{ $orderInfo->paid_at?->format('M d, Y g:i A') }}</p>
+                        <p><strong>Order ID:</strong> {{ $orderInfo->order_id }}</p><p><strong>Status:</strong> {{ $orderInfo->status === 'unpaid' ? 'Payment reconciliation required' : ucfirst($orderInfo->status) }}</p><p><strong>Paid At:</strong> {{ $orderInfo->paid_at?->format('M d, Y g:i A') }}</p>
+                        @if($orderInfo->status === 'unpaid')<div class="alert alert-warning">Payment succeeded after the stock reservation expired and available stock could not be confirmed. Review stock and contact the customer before fulfilling this order.</div>@endif
                         <hr><h6>Customer</h6><p><strong>Name:</strong> {{ $orderInfo->customer_name }}</p><p><strong>Email:</strong> {{ $orderInfo->customer_email }}</p><p><strong>Phone:</strong> {{ $orderInfo->customer_phone }}</p><p><strong>Delivery Address:</strong><br>{{ $orderInfo->delivery_address }}, {{ $orderInfo->delivery_city }}, {{ $orderInfo->delivery_state }} {{ $orderInfo->delivery_postal_code }}</p>
                         <hr><h6>Items</h6>
                         @foreach($orderInfo->storeOrders as $storeOrder)

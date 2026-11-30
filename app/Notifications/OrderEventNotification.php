@@ -14,6 +14,7 @@ class OrderEventNotification extends Notification
         public string $orderReference,
         public string $message,
         public ?int $orderId = null,
+        public ?int $storeId = null,
     ) {}
 
     public function via(object $notifiable): array
@@ -27,10 +28,11 @@ class OrderEventNotification extends Notification
             'event' => $this->event,
             'order_reference' => $this->orderReference,
             'order_id' => $this->orderId,
+            'store_id' => $this->storeId,
             'message' => $this->message,
-            'url' => $notifiable->can('admin-or-super-admin') && $this->orderId
+            'url' => $this->orderId && $notifiable->can('admin-or-super-admin')
                 ? route('orders.show', $this->orderId)
-                : null,
+                : ($this->storeId && $notifiable->can('store') ? route('store-orders.index') : null),
         ];
     }
 }

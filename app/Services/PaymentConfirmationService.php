@@ -9,6 +9,8 @@ use App\Models\ProductVariant;
 use App\Models\StockReservation;
 use App\Mail\OrderPaymentConfirmationEmail;
 use App\Mail\OrderAdminNotificationEmail;
+use App\Mail\StoreOrderPaidEmail;
+use App\Events\NotificationEvent;
 use App\Notifications\OrderEventNotification;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
@@ -37,6 +39,7 @@ class PaymentConfirmationService
             $this->sendConfirmationEmail((int) $payment->id);
             $this->notifyPaidOrder((int) $payment->id);
             $this->sendAdminOrderNotification((int) $payment->id);
+            $this->notifyStoreOrders((int) $payment->id);
             return 'duplicate';
         }
 
@@ -146,6 +149,7 @@ class PaymentConfirmationService
             $this->sendConfirmationEmail((int) $result['payment_id']);
             $this->notifyPaidOrder((int) $result['payment_id']);
             $this->sendAdminOrderNotification((int) $result['payment_id']);
+            $this->notifyStoreOrders((int) $result['payment_id']);
         }
 
         if ($result['result'] === 'mismatch') {
@@ -169,6 +173,7 @@ class PaymentConfirmationService
             $this->sendConfirmationEmail((int) $payment->id);
             $this->notifyPaidOrder((int) $payment->id);
             $this->sendAdminOrderNotification((int) $payment->id);
+            $this->notifyStoreOrders((int) $payment->id);
             return 'duplicate';
         }
 
@@ -244,6 +249,7 @@ class PaymentConfirmationService
             $this->sendConfirmationEmail((int) $result['payment_id']);
             $this->notifyPaidOrder((int) $result['payment_id']);
             $this->sendAdminOrderNotification((int) $result['payment_id']);
+            $this->notifyStoreOrders((int) $result['payment_id']);
         }
 
         return $result['result'];
@@ -315,10 +321,13 @@ class PaymentConfirmationService
 
             $payment = Payment::query()->with('order.user')->findOrFail($paymentId);
             $order = $payment->order;
+            $reconciliationRequired = (bool) data_get($payment->provider_metadata, 'reconciliation_required', false);
             $notification = new OrderEventNotification(
                 'paid',
                 $order->order_id,
-                "Payment received for order {$order->order_id}. It is awaiting fulfillment.",
+                $reconciliationRequired
+                    ? "Payment received for order {$order->order_id}. Stock availability needs administrative review."
+                    : "Payment received for order {$order->order_id}. It is awaiting fulfillment.",
                 (int) $order->getKey(),
             );
 
@@ -349,16 +358,140 @@ class PaymentConfirmationService
         }
     }
 
-    private function notifyUserOnce(User $user, OrderEventNotification $notification, string $event, int $orderId): void
+    private function notifyStoreOrders(int $paymentId): void
+    {
+        $payment = Payment::query()->with(['order.storeOrders.store.user', 'order.storeOrders.orderItems'])->find($paymentId);
+        if (! $payment || ! $payment->order) {
+            return;
+        }
+
+        $order = $payment->order;
+        $reconciliationRequired = (bool) data_get($payment->provider_metadata, 'reconciliation_required', false);
+
+        foreach ($order->storeOrders as $storeOrder) {
+            $storeOwner = $storeOrder->store?->user;
+            if (! $storeOwner) {
+                Log::warning('Paid store order has no store owner to notify.', [
+                    'payment_id' => $paymentId,
+                    'store_order_id' => $storeOrder->id,
+                    'store_id' => $storeOrder->store_id,
+                ]);
+                continue;
+            }
+
+            $storeOrderId = (int) $storeOrder->getKey();
+            $storeId = (int) $storeOrder->store_id;
+            $message = $reconciliationRequired
+                ? "Payment received for order {$order->order_id}, which includes items from {$storeOrder->store_name}. Stock availability needs administrative review."
+                : "Paid order {$order->order_id} includes items from {$storeOrder->store_name}. BlessedStores support will coordinate fulfillment.";
+
+            $this->runStoreOrderSideEffect($paymentId, $storeOrderId, 'in_app', function () use ($storeOwner, $order, $storeOrder, $storeId, $message): void {
+                $notification = new OrderEventNotification(
+                    'store_order_paid',
+                    $order->order_id,
+                    $message,
+                    (int) $order->getKey(),
+                    $storeId,
+                );
+                $this->notifyUserOnce($storeOwner, $notification, 'store_order_paid', (int) $order->getKey(), $storeId);
+            });
+
+            if (! $storeOwner->email) {
+                continue;
+            }
+
+            $items = $storeOrder->orderItems->map(fn ($item): array => [
+                'name' => (string) $item->product_name,
+                'variant' => $item->variant_name ? (string) $item->variant_name : null,
+                'quantity' => (int) $item->quantity,
+                'line_subtotal' => (string) $item->line_subtotal,
+            ])->all();
+
+            $this->runStoreOrderSideEffect($paymentId, $storeOrderId, 'email', function () use ($storeOwner, $order, $storeOrder, $items, $reconciliationRequired): void {
+                $mailable = (new StoreOrderPaidEmail(
+                    orderReference: (string) $order->order_id,
+                    storeName: (string) $storeOrder->store_name,
+                    currency: (string) $order->currency,
+                    storeSubtotal: (string) $storeOrder->product_subtotal,
+                    items: $items,
+                    reconciliationRequired: $reconciliationRequired,
+                ))->afterCommit();
+                Mail::to($storeOwner->email)->queue($mailable);
+            });
+        }
+    }
+
+    private function runStoreOrderSideEffect(int $paymentId, int $storeOrderId, string $channel, callable $callback): void
+    {
+        $metadataKey = "store_order_notifications.{$storeOrderId}.{$channel}";
+
+        try {
+            $claimed = DB::transaction(function () use ($paymentId, $metadataKey): bool {
+                $payment = Payment::query()->whereKey($paymentId)->lockForUpdate()->firstOrFail();
+                $metadata = is_array($payment->provider_metadata) ? $payment->provider_metadata : [];
+                if (data_get($metadata, $metadataKey.'.queued_at') || data_get($metadata, $metadataKey.'.sent_at')
+                    || data_get($metadata, $metadataKey.'.claimed_at')) {
+                    return false;
+                }
+
+                data_set($metadata, $metadataKey.'.claimed_at', now()->toIso8601String());
+                $payment->provider_metadata = $metadata;
+                $payment->save();
+                return true;
+            }, 3);
+
+            if (! $claimed) {
+                return;
+            }
+
+            $callback();
+
+            DB::transaction(function () use ($paymentId, $metadataKey, $channel): void {
+                $payment = Payment::query()->whereKey($paymentId)->lockForUpdate()->firstOrFail();
+                $metadata = is_array($payment->provider_metadata) ? $payment->provider_metadata : [];
+                data_set($metadata, $metadataKey.($channel === 'email' ? '.queued_at' : '.sent_at'), now()->toIso8601String());
+                data_forget($metadata, $metadataKey.'.claimed_at');
+                $payment->provider_metadata = $metadata;
+                $payment->save();
+            }, 3);
+        } catch (Throwable $exception) {
+            try {
+                $payment = Payment::query()->find($paymentId);
+                if ($payment) {
+                    $metadata = is_array($payment->provider_metadata) ? $payment->provider_metadata : [];
+                    data_forget($metadata, $metadataKey.'.claimed_at');
+                    $payment->provider_metadata = $metadata;
+                    $payment->save();
+                }
+            } catch (Throwable $cleanupException) {
+                Log::error('Could not release paid store order notification claim.', [
+                    'payment_id' => $paymentId,
+                    'store_order_id' => $storeOrderId,
+                    'channel' => $channel,
+                ]);
+            }
+
+            Log::error('Paid store order notification could not be delivered.', [
+                'payment_id' => $paymentId,
+                'store_order_id' => $storeOrderId,
+                'channel' => $channel,
+                'exception' => $exception::class,
+            ]);
+        }
+    }
+
+    private function notifyUserOnce(User $user, OrderEventNotification $notification, string $event, int $orderId, ?int $storeId = null): void
     {
         $exists = $user->notifications()
             ->where('type', $notification::class)
             ->where('data->event', $event)
             ->where('data->order_id', $orderId)
+            ->when($storeId !== null, fn ($query) => $query->where('data->store_id', $storeId))
             ->exists();
 
         if (! $exists) {
             $user->notify($notification);
+            event(new NotificationEvent((int) $user->getKey()));
         }
     }
 
@@ -473,9 +606,12 @@ class PaymentConfirmationService
                 Log::error('Stock finalization failed because inventory record is missing.', ['order_id' => $order->id, 'inventory_key' => $key]);
                 throw new \RuntimeException('Inventory record is missing for paid order.');
             }
-            $isReserved = $reservations->where('status', StockReservation::STATUS_RESERVED)
-                ->where('product_id', (int) $productId)->where('product_variant_id', $variantId === 'product' ? null : (int) $variantId)
-                ->every(fn ($reservation) => $reservation->expires_at->isFuture());
+            $inventoryReservations = $reservations
+                ->where('product_id', (int) $productId)
+                ->where('product_variant_id', $variantId === 'product' ? null : (int) $variantId);
+            $reservedForInventory = $inventoryReservations->where('status', StockReservation::STATUS_RESERVED);
+            $isReserved = $reservedForInventory->sum('quantity') === (int) $quantity
+                && $reservedForInventory->every(fn ($reservation) => $reservation->expires_at->isFuture());
             $stock = (int) ($variant ? $variant->quantity : $product->quantity);
             if (! $isReserved) {
                 $otherReserved = StockReservation::query()->active()->where('order_id', '!=', $order->id)

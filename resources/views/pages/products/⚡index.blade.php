@@ -6,6 +6,7 @@ use App\Models\Product;
 use Livewire\WithPagination;
 use App\Models\Store;
 use App\Models\Category;
+use Illuminate\Support\Facades\DB;
 
 new class extends Component
 {
@@ -144,7 +145,10 @@ new class extends Component
             abort(403);
         }
 
-        $product = Product::with('productImages' , 'categories', 'brand')->where('slug', $slug)->firstOrFail();
+        $product = Product::with('productImages', 'categories', 'brand')
+            ->where('slug', $slug)
+            ->where('user_id', auth()->id())
+            ->firstOrFail();
 
         // Rate limiting
         $key = 'delete-product:' . $product->id . ':' . request()->ip();
@@ -161,8 +165,27 @@ new class extends Component
 
         // Allow five requests every five minutes from each IP address.
         RateLimiter::hit($key, 60 * 5);
-      
-        $product->delete();
+
+        $deleted = DB::transaction(function () use ($product): bool {
+            $lockedProduct = Product::query()
+                ->whereKey($product->getKey())
+                ->where('user_id', auth()->id())
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ($lockedProduct->stockReservations()->whereHas('order', fn ($query) => $query->where('status', \App\Models\Order::STATUS_UNPAID))->exists()) {
+                return false;
+            }
+
+            $lockedProduct->delete();
+            return true;
+        });
+
+        if (! $deleted) {
+            $this->addError('delete', 'This product is part of an unpaid order and cannot be deleted until payment is resolved.');
+            return;
+        }
+
         session()->flash('success', 'Product deleted successfully!');   
 
     }

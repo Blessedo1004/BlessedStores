@@ -106,9 +106,15 @@ new class extends Component
         // Allow five requests every five minutes from each IP address.
         RateLimiter::hit($key, 60 * 5);
 
-        return DB::transaction(function () use ($store){        
-            $store->socials()->delete();
-            $store->delete();
+        return DB::transaction(function () use ($store){
+            $lockedStore = Store::query()->whereKey($store->getKey())->lockForUpdate()->firstOrFail();
+            if ($lockedStore->storeOrders()->whereHas('order', fn ($query) => $query->where('status', \App\Models\Order::STATUS_UNPAID))->exists()) {
+                $this->addError('delete', 'This store has an unpaid order and cannot be deleted until payment is resolved.');
+                return;
+            }
+
+            $lockedStore->socials()->delete();
+            $lockedStore->delete();
             session()->flash('success', 'Store deleted successfully!');
         });    
 

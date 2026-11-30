@@ -386,7 +386,7 @@ new class extends Component
                     </div>
 
                     @if($currentStore->paystack_subaccount_code)
-                        <div class="alert alert-light border mb-0">
+                        <div class="p-4 border mb-0">
                             <div class="fw-semibold">Paystack subaccount created</div>
                             <div class="small text-muted">Reference: {{ $currentStore->paystack_subaccount_code }}</div>
                             @if($currentStore->payment_setup_status !== 'ready')

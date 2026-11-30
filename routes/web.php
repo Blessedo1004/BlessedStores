@@ -4,6 +4,9 @@ use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\PaymentController;
 use App\Http\Controllers\Auth\AuthController;
 use App\Http\Controllers\WebController;
+use Illuminate\Support\Facades\Broadcast;
+
+Broadcast::routes();
 
 
 Route::get('/', [WebController::class,'home'])->name('home');
@@ -31,14 +34,14 @@ Route::group(['middleware' => ['auth', 'cache.headers:no_store,private', 'auth.s
    Route::livewire('/dashboard', '⚡dashboard')->name('dashboard');
    Route::livewire('/stores', 'stores.⚡index')->name('stores')->middleware(['can:admin-super-admin-or-store']);
    Route::livewire('/stores/edit/{slug}', 'stores.⚡edit')->name('stores.edit')->middleware(['can:admin-super-admin-or-store']);
-    Route::livewire('/stores/settlement', 'stores.⚡store-settlement')->name('stores.settlement')->middleware(['can:store']);
+   Route::livewire('/stores/settlement', 'stores.⚡store-settlement')->name('stores.settlement')->middleware(['can:store']);
    Route::livewire('/store-applications', 'stores.⚡applications')->name('store-applications')->middleware(['can:admin-or-super-admin']);
    Route::livewire('/admins', 'admins.⚡index')->name('admins')->middleware(['can:super-admin']);
    Route::livewire('/admins/create', 'admins.⚡create')->name('admins.create')->middleware(['can:super-admin']);
    Route::livewire('/admins/edit/{user}', 'admins.⚡edit')->name('admins.edit')->middleware(['can:super-admin']);
    Route::livewire('/profile', '⚡profile')->name('profile');
    Route::livewire('/change-password', '⚡change-password')->name('change-password');
-   Route::livewire('/notifications', '⚡notifcations')->name('notifications.index');
+   Route::livewire('/notifications', '⚡notifications')->name('notifications.index');
    Route::livewire('/products', 'products.⚡index')->name('products')->middleware(['can:store']);
    Route::livewire('/products/create', 'products.⚡create')->name('products.create')->middleware(['can:store']);
    Route::livewire('/products/edit/{slug}', 'products.⚡edit')->name('products.edit')->middleware(['can:store']);

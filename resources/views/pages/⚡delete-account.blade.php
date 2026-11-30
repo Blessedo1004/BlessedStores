@@ -2,8 +2,13 @@
 
 use Livewire\Component;
 use App\Models\User;
+use App\Models\Product;
+use App\Models\StockReservation;
+use App\Models\Store;
+use App\Models\StoreOrder;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 
 new class extends Component
 {
@@ -51,14 +56,40 @@ new class extends Component
 
         $this->validate();
 
-        if (!Hash::check($this->currentPassword, $this->user->getAuthPassword())) {
+        $authenticatedUser = User::query()->findOrFail(Auth::id());
+        if (!Hash::check($this->currentPassword, $authenticatedUser->getAuthPassword())) {
             $this->addError('currentPassword', 'Wrong Password');
             return;
         }
 
-        Auth::logoutOtherDevices($this->currentPassword);
+        $deleted = DB::transaction(function () use ($authenticatedUser): bool {
+            $user = User::query()->whereKey($authenticatedUser->getKey())->lockForUpdate()->firstOrFail();
+            $productIds = Product::query()->where('user_id', $user->id)->orderBy('id')->lockForUpdate()->pluck('id');
+            $stores = Store::query()->where('user_id', $user->id)->orderBy('id')->lockForUpdate()->get(['id']);
+            $storeIds = $stores->pluck('id');
 
-        $this->user->delete();
+            $hasUnpaidStoreOrders = $storeIds->isNotEmpty()
+                && StoreOrder::query()->whereIn('store_id', $storeIds)
+                    ->whereHas('order', fn ($query) => $query->where('status', 'unpaid'))
+                    ->exists();
+            $hasUnpaidProductReservations = $productIds->isNotEmpty()
+                && StockReservation::query()->whereIn('product_id', $productIds)
+                    ->whereHas('order', fn ($query) => $query->where('status', 'unpaid'))
+                    ->exists();
+
+            if ($hasUnpaidStoreOrders || $hasUnpaidProductReservations) {
+                return false;
+            }
+
+            Auth::logoutOtherDevices($this->currentPassword);
+            $user->delete();
+            return true;
+        });
+
+        if (! $deleted) {
+            $this->addError('delete', 'This account manages stock in an unpaid order. Resolve that order before deleting the account.');
+            return;
+        }
 
         Auth::logout();
         request()->session()->invalidate();

@@ -14,6 +14,7 @@
         <span class="success">Payment confirmed</span>
         <h1>Thank you, {{ $order->customer_name }}.</h1>
         <p>Your payment was received and your order has been created. Our team will process it shortly.</p>
+        <p>You can check your order status at any time using the tracking link below and your order ID.</p>
 
         <div class="order">
           <strong>Order {{ $order->order_id }}</strong>
@@ -31,7 +32,10 @@
           <p style="margin:14px 0 0;font-size:13px">Payment reference: {{ $payment->paystack_reference }}</p>
         </div>
 
-        <p>If you need help with this order, reply to this email and include your order number.</p>
+        <p><a class="cta" href="{{ route('track-order') }}">Track your order</a></p>
+        <p class="hint">When prompted, enter order ID <strong>{{ $order->order_id }}</strong>.</p>
+
+        <p>If you need help with this order, please contact our support team.</p>
         <p>Thank you for shopping with BlessedStores.</p>
       </div>
       <div class="email-footer">© {{ date('Y') }} BlessedStores</div>

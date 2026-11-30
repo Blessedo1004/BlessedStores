@@ -11,6 +11,7 @@ use App\Models\Store;
 use App\Models\StoreOrder;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Throwable;
@@ -30,6 +31,19 @@ class OrderCreationService
      * Cart rows are removed only after the database transaction commits.
      */
     public function create(array $checkout, ?int $userId = null): Order
+    {
+        $cartIdentity = $userId !== null
+            ? 'user:' . $userId
+            : 'guest:' . hash('sha256', $this->cartService->guestCartToken());
+
+        // Serialize checkout attempts for the same cart. The second request then
+        // observes the cart after the first order has removed its purchased lines.
+        return Cache::store(config('cache.default'))
+            ->lock('checkout-order:' . $cartIdentity, 120)
+            ->block(15, fn (): Order => $this->createFromCurrentCart($checkout, $userId));
+    }
+
+    private function createFromCurrentCart(array $checkout, ?int $userId): Order
     {
         $cartItems = $this->cartService->items()->values();
         if ($cartItems->isEmpty()) {
